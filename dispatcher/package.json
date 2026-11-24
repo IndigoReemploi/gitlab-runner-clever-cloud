@@ -1,0 +1,14 @@
+{
+  "name": "gitlab-runner-dispatcher",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Démarre, dimensionne et arrête l'app gitlab-runner sur Clever Cloud selon les jobs GitLab en attente",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test"
+  }
+}
