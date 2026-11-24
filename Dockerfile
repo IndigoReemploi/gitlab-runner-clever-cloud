@@ -3,6 +3,9 @@
 # (CC_MOUNT_DOCKER_SOCKET=true côté Clever Cloud).
 FROM gitlab/gitlab-runner:alpine-v19.6.0
 
+# socat : relais devant le socket Docker de Clever Cloud (voir entrypoint.sh).
+RUN apk add --no-cache socat
+
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
