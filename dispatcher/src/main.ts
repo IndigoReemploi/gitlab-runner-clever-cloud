@@ -18,7 +18,7 @@ const gitlab: GitlabConfig = {
 };
 const cleverCfg: clever.CleverConfig = {
   apiUrl: process.env.CLEVER_API_URL ?? 'https://api-bridge.clever-cloud.com',
-  token: required('CLEVER_API_TOKEN'),
+  token: process.env.CC_API_TOKEN ?? required('CLEVER_API_TOKEN'),
   orgId: required('RUNNER_ORG_ID'),
   appId: required('RUNNER_APP_ID'),
 };
