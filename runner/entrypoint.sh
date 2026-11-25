@@ -1,6 +1,6 @@
 #!/bin/sh
-# Génère config.toml depuis l'environnement puis lance le runner.
-# Aucun `gitlab-runner register` : le token glrt- est réutilisable tel quel.
+# Generates config.toml from the environment, then starts the runner.
+# No `gitlab-runner register`: the glrt- token is reusable as is.
 set -eu
 
 : "${RUNNER_TOKEN:?RUNNER_TOKEN manquant (token d authentification glrt-...)}"
@@ -8,13 +8,13 @@ set -eu
 CONFIG=/etc/gitlab-runner/config.toml
 mkdir -p "$(dirname "$CONFIG")"
 
-# Relais devant le socket Docker.
-# Le socket exposé par Clever Cloud coupe la connexion ~0,5 s après que le
-# client a fermé stdin, dès que la sortie se tait. Le runner ferme toujours
-# stdin après avoir envoyé le script : sans ce relais, tout job silencieux plus
-# d'une demi-seconde (un git fetch suffit) échoue en "exit code 1" sans message.
-# `ignoreeof` masque cette fermeture ; `-T` borne la durée de vie d'une
-# connexion muette (donc aussi le silence maximal toléré pour un job).
+# Relay in front of the Docker socket.
+# The socket Clever Cloud exposes drops the connection ~0.5 s after the client
+# closes stdin, as soon as the output goes quiet. The runner always closes
+# stdin once the script is sent: without this relay, any job silent for more
+# than half a second (a git fetch is enough) fails with "exit code 1" and no
+# message. `ignoreeof` hides that close; `-T` bounds the lifetime of a silent
+# connection (and so the longest silence a job may have).
 DOCKER_SOCK="${DOCKER_SOCK:-/var/run/docker.sock}"
 SHIM_SOCK=/run/docker-shim.sock
 rm -f "$SHIM_SOCK"
@@ -42,8 +42,8 @@ listen_address = "0.0.0.0:8080"
     volumes = ["/cache"]
 EOF
 
-# Cache distribué sur Cellar (S3) : activé si un bucket est fourni.
-# CELLAR_ADDON_* sont injectées par Clever Cloud quand l'add-on est lié à l'app.
+# Distributed cache on Cellar (S3): enabled when a bucket is given.
+# CELLAR_ADDON_* are injected by Clever Cloud when the add-on is linked to the app.
 if [ -n "${CACHE_S3_BUCKET:-}" ]; then
   cat >> "$CONFIG" <<EOF
   [runners.cache]
@@ -61,10 +61,10 @@ chmod 600 "$CONFIG"
 gitlab-runner run --config "$CONFIG" &
 pid=$!
 
-# Arrêt propre : SIGQUIT laisse finir les jobs en cours (SIGTERM les tuerait).
+# Graceful stop: SIGQUIT lets running jobs finish (SIGTERM would kill them).
 trap 'echo "arret demande : attente de la fin des jobs en cours"; kill -QUIT "$pid" 2>/dev/null || true' TERM INT QUIT
 
-# `wait` est interrompu par le signal : on reboucle tant que le runner vit.
+# The signal interrupts `wait`: loop for as long as the runner is alive.
 while kill -0 "$pid" 2>/dev/null; do
   wait "$pid" && status=0 || status=$?
 done

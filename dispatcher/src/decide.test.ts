@@ -1,48 +1,65 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, matchesRunner, wantedInstances, type Observation } from './decide.ts';
+import { decide, matchesRunner, parseRunningJobs, wantedRunners, type RunnerApp } from './decide.ts';
 
-const s = { maxInstances: 4, jobsPerInstance: 2, idleStopMs: 300_000 };
-const obs = (o: Partial<Observation>): Observation => ({
-  activeJobs: 0,
-  appUp: true,
-  instances: 1,
-  lastActiveAt: 0,
-  now: 0,
-  ...o,
+const s = { jobsPerRunner: 2, idleStopMs: 300_000 };
+const NOW = 1_000_000;
+const stopped = (id: string): RunnerApp => ({ id, up: false, runningJobs: null, idleSince: null });
+const busy = (id: string, jobs = 1): RunnerApp => ({ id, up: true, runningJobs: jobs, idleSince: null });
+const idle = (id: string, forMs: number): RunnerApp => ({ id, up: true, runningJobs: 0, idleSince: NOW - forMs });
+const starting = (id: string): RunnerApp => ({ id, up: true, runningJobs: null, idleSince: null });
+
+test('sizing: rounds up, capped by the pool size', () => {
+  assert.equal(wantedRunners(1, 4, s), 1);
+  assert.equal(wantedRunners(3, 4, s), 2);
+  assert.equal(wantedRunners(50, 4, s), 4);
 });
 
-test('dimensionnement : arrondi supérieur, plafonné', () => {
-  assert.equal(wantedInstances(1, s), 1);
-  assert.equal(wantedInstances(2, s), 1);
-  assert.equal(wantedInstances(3, s), 2);
-  assert.equal(wantedInstances(50, s), 4);
+test('jobs waiting and everything stopped: starts just enough runners', () => {
+  assert.deepEqual(decide(3, [stopped('a'), stopped('b'), stopped('c')], NOW, s), [
+    { type: 'start', appId: 'a' },
+    { type: 'start', appId: 'b' },
+  ]);
 });
 
-test('app arrêtée + jobs : démarre avec la bonne taille', () => {
-  assert.deepEqual(decide(obs({ appUp: false, activeJobs: 5 }), s), { type: 'start', instances: 3 });
+test('a starting runner counts as capacity: no second start', () => {
+  assert.deepEqual(decide(1, [starting('a'), stopped('b')], NOW, s), []);
 });
 
-test('app en marche + plus de jobs que de places : ajoute des instances', () => {
-  assert.deepEqual(decide(obs({ activeJobs: 5, instances: 1 }), s), { type: 'scale', instances: 3 });
+test('after a peak: stops the idle runner, keeps the busy ones', () => {
+  const apps = [busy('a'), idle('b', 400_000), busy('c')];
+  assert.deepEqual(decide(2, apps, NOW, s), [{ type: 'stop', appId: 'b' }]);
 });
 
-test('ne retire jamais d instance tant qu il reste des jobs', () => {
-  assert.equal(decide(obs({ activeJobs: 1, instances: 4 }), s).type, 'none');
+test('never stops a busy runner, even when it is surplus', () => {
+  assert.deepEqual(decide(2, [busy('a'), busy('b')], NOW, s), []);
 });
 
-test('inactive : attend le délai avant d arrêter', () => {
-  assert.equal(decide(obs({ lastActiveAt: 0, now: 299_000 }), s).type, 'none');
-  assert.deepEqual(decide(obs({ lastActiveAt: 0, now: 300_000 }), s), { type: 'stop' });
+test('an idle runner is kept until the idle delay has passed', () => {
+  assert.deepEqual(decide(0, [idle('a', 299_000)], NOW, s), []);
+  assert.deepEqual(decide(0, [idle('a', 300_000)], NOW, s), [{ type: 'stop', appId: 'a' }]);
 });
 
-test('arrêtée et aucun job : ne fait rien', () => {
-  assert.equal(decide(obs({ appUp: false, now: 999_999_999 }), s).type, 'none');
+test('a runner with an unknown job count is never stopped', () => {
+  assert.deepEqual(decide(0, [starting('a')], NOW, s), []);
 });
 
-test('tags : tous les tags du job doivent être ceux du runner', () => {
+test('keeps as many idle runners as the active jobs still need', () => {
+  // 2 pending jobs need 1 runner: of two long-idle runners, only one is stopped.
+  const apps = [idle('a', 400_000), idle('b', 400_000)];
+  assert.deepEqual(decide(2, apps, NOW, s), [{ type: 'stop', appId: 'a' }]);
+});
+
+test('tags: every job tag must be one of the runner tags', () => {
   assert.equal(matchesRunner(['clever'], ['clever']), true);
   assert.equal(matchesRunner([], ['clever']), false);
   assert.equal(matchesRunner(['clever', 'gpu'], ['clever']), false);
-  assert.equal(matchesRunner(['docker'], ['clever']), false);
+});
+
+test('metrics: sums the job gauge, null when it is absent', () => {
+  const idleMetrics = 'gitlab_runner_concurrent 2\ngitlab_runner_jobs{stage="idle",state="idle"} 0\n';
+  const busyMetrics = 'gitlab_runner_jobs{stage="a",state="running"} 1\ngitlab_runner_jobs{stage="b",state="running"} 1\ngitlab_runner_jobs_total{x="y"} 9\n';
+  assert.equal(parseRunningJobs(idleMetrics), 0);
+  assert.equal(parseRunningJobs(busyMetrics), 2);
+  assert.equal(parseRunningJobs('go_goroutines 12\n'), null);
 });

@@ -1,65 +1,82 @@
 import { createServer } from 'node:http';
-import { decide, type Settings } from './decide.ts';
+import { decide, type RunnerApp, type Settings } from './decide.ts';
 import { countActiveJobs, type GitlabConfig } from './gitlab.ts';
 import * as clever from './clever.ts';
 
 function required(name: string): string {
   const value = process.env[name];
-  if (!value) throw new Error(`variable d'environnement manquante : ${name}`);
+  if (!value) throw new Error(`missing environment variable: ${name}`);
   return value;
 }
 const int = (name: string, fallback: number) => Number.parseInt(process.env[name] ?? '', 10) || fallback;
+const list = (value: string) => value.split(',').map((v) => v.trim()).filter(Boolean);
 
 const gitlab: GitlabConfig = {
   url: process.env.GITLAB_URL ?? 'https://gitlab.com',
   token: required('GITLAB_TOKEN'),
   group: required('GITLAB_GROUP'),
-  runnerTags: (process.env.RUNNER_TAGS ?? 'clever').split(',').map((t) => t.trim()).filter(Boolean),
+  runnerTags: list(process.env.RUNNER_TAGS ?? 'clever'),
 };
 const cleverCfg: clever.CleverConfig = {
   apiUrl: process.env.CLEVER_API_URL ?? 'https://api-bridge.clever-cloud.com',
   token: process.env.CC_API_TOKEN ?? required('CLEVER_API_TOKEN'),
   orgId: required('RUNNER_ORG_ID'),
-  appId: required('RUNNER_APP_ID'),
 };
+// One Clever Cloud app per runner. The pool size is the number of ids.
+const appIds = list(process.env.RUNNER_APP_IDS ?? required('RUNNER_APP_ID'));
 const settings: Settings = {
-  maxInstances: int('MAX_INSTANCES', 4),
-  // Doit rester égal au RUNNER_CONCURRENT de l'app gitlab-runner.
-  jobsPerInstance: int('JOBS_PER_INSTANCE', 2),
+  // Must stay equal to RUNNER_CONCURRENT of the runner apps.
+  jobsPerRunner: int('JOBS_PER_RUNNER', 2),
   idleStopMs: int('IDLE_STOP_SECONDS', 300) * 1000,
 };
 const pollMs = int('POLL_SECONDS', 30) * 1000;
-// DRY_RUN=true : observe et journalise les décisions sans toucher à l'app.
+// DRY_RUN=true: observes and logs decisions without touching the apps.
 const dryRun = process.env.DRY_RUN === 'true';
+const verbose = process.env.VERBOSE === 'true';
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
+const short = (appId: string) => appId.slice(0, 12);
 
-let lastActiveAt = Date.now();
-let status: Record<string, unknown> = { state: 'démarrage' };
+const idleSince = new Map<string, number>();
+let lastSeen = '';
+let status: Record<string, unknown> = { state: 'starting' };
+
+async function observe(appId: string, now: number): Promise<RunnerApp & { state: string }> {
+  const app = await clever.getApp(cleverCfg, appId);
+  const runningJobs = app.up ? await clever.runningJobs(app.host) : null;
+  if (app.up && runningJobs === 0) {
+    if (!idleSince.has(appId)) idleSince.set(appId, now);
+  } else {
+    idleSince.delete(appId);
+  }
+  return { id: appId, up: app.up, state: app.state, runningJobs, idleSince: idleSince.get(appId) ?? null };
+}
 
 async function tick(): Promise<void> {
-  // Si GitLab ou Clever Cloud ne répond pas, on ne décide rien : surtout pas
-  // d'arrêt sur une information manquante.
+  // If GitLab or Clever Cloud does not answer, decide nothing: above all, no
+  // stop on missing information.
   const jobs = await countActiveJobs(gitlab);
-  const app = await clever.getApp(cleverCfg);
-  const activeJobs = jobs.pending + jobs.running;
   const now = Date.now();
-  if (activeJobs > 0) lastActiveAt = now;
+  const apps = await Promise.all(appIds.map((id) => observe(id, now)));
+  const actions = decide(jobs.pending + jobs.running, apps, now, settings);
+  status = { at: new Date(now).toISOString(), jobs, runners: apps, actions, dryRun };
 
-  const action = decide({ activeJobs, appUp: app.up, instances: app.instances, lastActiveAt, now }, settings);
-  status = { at: new Date(now).toISOString(), jobs, app, action, dryRun };
+  // One line whenever what we observe changes, so quiet periods stay quiet.
+  // VERBOSE=true logs every poll.
+  const up = apps.filter((a) => a.up);
+  const busy = up.filter((a) => a.runningJobs !== 0).length;
+  const seen = `jobs pending=${jobs.pending} running=${jobs.running}, runners up=${up.length}/${apps.length} busy=${busy}`;
+  if (verbose || seen !== lastSeen) log(seen);
+  lastSeen = seen;
 
-  if (action.type === 'none') return;
-  log(`${dryRun ? '[dry-run] ' : ''}${JSON.stringify(action)} (jobs ${JSON.stringify(jobs)}, app ${app.state} x${app.instances})`);
-  if (dryRun) return;
-
-  if (action.type === 'start') {
-    await clever.setInstances(cleverCfg, action.instances);
-    await clever.start(cleverCfg);
-  } else if (action.type === 'scale') {
-    await clever.setInstances(cleverCfg, action.instances);
-  } else {
-    await clever.stop(cleverCfg);
+  for (const action of actions) {
+    log(`${dryRun ? '[dry-run] ' : ''}${action.type} ${short(action.appId)}`);
+    if (dryRun) continue;
+    if (action.type === 'start') await clever.start(cleverCfg, action.appId);
+    else {
+      await clever.stop(cleverCfg, action.appId);
+      idleSince.delete(action.appId);
+    }
   }
 }
 
@@ -69,17 +86,17 @@ async function loop(): Promise<void> {
       await tick();
     } catch (err) {
       status = { ...status, error: String(err), errorAt: new Date().toISOString() };
-      log(`erreur : ${err}`);
+      log(`error: ${err}`);
     }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 }
 
-// Clever Cloud exige un service HTTP sur 8080 ; il expose le dernier état connu.
+// Clever Cloud requires an HTTP service on 8080; it exposes the last known state.
 createServer((_req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(status));
 }).listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
 
-log(`dispatcher démarré : groupe ${gitlab.group}, tags ${gitlab.runnerTags.join(',')}, ${JSON.stringify(settings)}, dryRun=${dryRun}`);
+log(`dispatcher started: group ${gitlab.group}, tags ${gitlab.runnerTags.join(',')}, ${appIds.length} runner app(s), ${JSON.stringify(settings)}, dryRun=${dryRun}`);
 void loop();

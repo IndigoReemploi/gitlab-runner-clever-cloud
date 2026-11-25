@@ -1,7 +1,7 @@
 import { matchesRunner } from './decide.ts';
 
-// Le champ `jobs` d'un projet ne peut pas être demandé pour plusieurs projets à
-// la fois ; en passant par les pipelines actifs, une seule requête suffit.
+// A project's `jobs` field cannot be requested for several projects at once;
+// going through the active pipelines, a single query is enough.
 const JOBS = 'jobs(statuses: [PENDING, RUNNING], first: 50) { nodes { status tags } }';
 const QUERY = `
 query ($group: ID!, $after: String) {
@@ -25,7 +25,7 @@ type Page = {
 
 export type GitlabConfig = { url: string; token: string; group: string; runnerTags: string[] };
 
-/** Compte les jobs en attente ou en cours du groupe destinés à la flotte. */
+/** Counts the group's pending and running jobs meant for the fleet. */
 export async function countActiveJobs(cfg: GitlabConfig): Promise<{ pending: number; running: number }> {
   let pending = 0;
   let running = 0;
