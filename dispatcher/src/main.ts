@@ -22,8 +22,9 @@ const cleverCfg: clever.CleverConfig = {
   token: process.env.CC_API_TOKEN ?? required('CLEVER_API_TOKEN'),
   orgId: required('RUNNER_ORG_ID'),
 };
-// One Clever Cloud app per runner. The pool size is the number of ids.
-const appIds = list(process.env.RUNNER_APP_IDS ?? required('RUNNER_APP_ID'));
+// One Clever Cloud app per runner. The pool is every app of the organisation
+// whose name starts with this prefix, rediscovered at each poll.
+const appPrefix = process.env.RUNNER_APP_PREFIX ?? 'gitlab-runner-';
 const settings: Settings = {
   // Must stay equal to RUNNER_CONCURRENT of the runner apps.
   jobsPerRunner: int('JOBS_PER_RUNNER', 2),
@@ -35,21 +36,21 @@ const dryRun = process.env.DRY_RUN === 'true';
 const verbose = process.env.VERBOSE === 'true';
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
-const short = (appId: string) => appId.slice(0, 12);
 
 const idleSince = new Map<string, number>();
 let lastSeen = '';
 let status: Record<string, unknown> = { state: 'starting' };
 
-async function observe(appId: string, now: number): Promise<RunnerApp & { state: string }> {
-  const app = await clever.getApp(cleverCfg, appId);
+type ObservedRunner = RunnerApp & { name: string; state: string };
+
+async function observe(app: clever.RunnerAppInfo, now: number): Promise<ObservedRunner> {
   const runningJobs = app.up ? await clever.runningJobs(app.host) : null;
   if (app.up && runningJobs === 0) {
-    if (!idleSince.has(appId)) idleSince.set(appId, now);
+    if (!idleSince.has(app.id)) idleSince.set(app.id, now);
   } else {
-    idleSince.delete(appId);
+    idleSince.delete(app.id);
   }
-  return { id: appId, up: app.up, state: app.state, runningJobs, idleSince: idleSince.get(appId) ?? null };
+  return { id: app.id, name: app.name, up: app.up, state: app.state, runningJobs, idleSince: idleSince.get(app.id) ?? null };
 }
 
 async function tick(): Promise<void> {
@@ -57,7 +58,10 @@ async function tick(): Promise<void> {
   // stop on missing information.
   const jobs = await countActiveJobs(gitlab);
   const now = Date.now();
-  const apps = await Promise.all(appIds.map((id) => observe(id, now)));
+  const discovered = await clever.listRunnerApps(cleverCfg, appPrefix);
+  const apps = await Promise.all(discovered.map((app) => observe(app, now)));
+  for (const id of idleSince.keys()) if (!apps.some((a) => a.id === id)) idleSince.delete(id);
+  const nameOf = (appId: string) => apps.find((a) => a.id === appId)?.name ?? appId;
   const actions = decide(jobs.pending + jobs.running, apps, now, settings);
   status = { at: new Date(now).toISOString(), jobs, runners: apps, actions, dryRun };
 
@@ -70,7 +74,7 @@ async function tick(): Promise<void> {
   lastSeen = seen;
 
   for (const action of actions) {
-    log(`${dryRun ? '[dry-run] ' : ''}${action.type} ${short(action.appId)}`);
+    log(`${dryRun ? '[dry-run] ' : ''}${action.type} ${nameOf(action.appId)}`);
     if (dryRun) continue;
     if (action.type === 'start') await clever.start(cleverCfg, action.appId);
     else {
@@ -98,5 +102,5 @@ createServer((_req, res) => {
   res.end(JSON.stringify(status));
 }).listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
 
-log(`dispatcher started: group ${gitlab.group}, tags ${gitlab.runnerTags.join(',')}, ${appIds.length} runner app(s), ${JSON.stringify(settings)}, dryRun=${dryRun}`);
+log(`dispatcher started: group ${gitlab.group}, tags ${gitlab.runnerTags.join(',')}, runner apps "${appPrefix}*", ${JSON.stringify(settings)}, dryRun=${dryRun}`);
 void loop();

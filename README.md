@@ -22,7 +22,7 @@ Inspired by [CleverCloud/gitlab-runner-generators](https://github.com/CleverClou
 |---|---|
 | Runner app, `docker` executor, Cellar cache | Working, validated with real jobs |
 | Dispatcher, first version (one app scaled from 0 to N instances) | Validated with real jobs: start, scale up, stop when idle |
-| Dispatcher, pool version described here (one app per runner) | Implemented and unit tested, not yet validated with real jobs |
+| Dispatcher, pool version described here (one app per runner) | Validated with real jobs on a 3-runner test pool: cold start, peak, stopping idle runners while others keep working |
 
 ## How it works
 
@@ -41,7 +41,8 @@ Inspired by [CleverCloud/gitlab-runner-generators](https://github.com/CleverClou
   `CC_MOUNT_DOCKER_SOCKET=true`. All apps share the same runner authentication
   token. A stopped app costs nothing.
 - **Dispatcher** (Node app, `dispatcher/` folder). Always on. It polls GitLab
-  and starts or stops runner apps.
+  and starts or stops runner apps. It finds them by name: every app of the
+  organisation whose name starts with `RUNNER_APP_PREFIX` is part of the pool.
 
 ### Why one app per runner
 
@@ -104,6 +105,7 @@ Things to know:
 | `runner/Dockerfile` | Runner image, based on a pinned `gitlab/gitlab-runner` version |
 | `runner/entrypoint.sh` | Generates `config.toml` from the environment, starts the socket relay and the runner |
 | `runner/deploy.sh` | Creates and deploys one runner app |
+| `runner/create-pool.sh` | Creates and deploys a pool of N runner apps |
 | `dispatcher/src/decide.ts` | Decision rules (pure functions, unit tested) |
 | `dispatcher/src/gitlab.ts` | Counts active jobs with one GraphQL query |
 | `dispatcher/src/clever.ts` | Clever Cloud API calls and runner metrics reading |
@@ -122,19 +124,22 @@ Owner access to the GitLab group.
 1. In GitLab, open the group, then Build > Runners > New group runner. Give it
    the tag `clever`, leave "Run untagged jobs" off, and copy the `glrt-...`
    authentication token. One token serves the whole pool.
-2. Create and deploy as many runner apps as the pool should hold:
+2. Create and deploy as many runner apps as the pool should hold, here 4,
+   named `gitlab-runner-1` to `gitlab-runner-4`:
 
    ```sh
-   for i in 1 2 3 4; do
-     CLEVER_ORG="my-org" RUNNER_TOKEN="glrt-..." APP_NAME="gitlab-runner-$i" ./runner/deploy.sh
-   done
+   CLEVER_ORG="my-org" RUNNER_TOKEN="glrt-..." ./runner/create-pool.sh 4
    ```
+
+   To grow the pool later, run it again with a larger number. To shrink it,
+   delete an app. The dispatcher picks up the change at its next poll.
 
 3. Optional, for the cache: set the Cellar variables listed below on every
    runner app.
 
 Keep each runner app at exactly one instance: the dispatcher reads one job
-count per app.
+count per app. Use a dedicated Clever Cloud organisation if you can: the
+dispatcher then only sees, and can only act on, the runner apps.
 
 Runner app variables:
 
@@ -174,7 +179,6 @@ add-on is linked to the app.
    clever env set --alias dispatcher APP_FOLDER dispatcher
    clever env set --alias dispatcher GITLAB_GROUP my-group
    clever env set --alias dispatcher RUNNER_ORG_ID orga_...
-   clever env set --alias dispatcher RUNNER_APP_IDS app_...,app_...,app_...,app_...
    ```
 
    Set the two tokens in the Clever Cloud console rather than on the command
@@ -189,7 +193,7 @@ Dispatcher variables:
 | `GITLAB_GROUP` | required | Full path of the GitLab group to watch |
 | `CC_API_TOKEN` or `CLEVER_API_TOKEN` | required | Clever Cloud API token |
 | `RUNNER_ORG_ID` | required | Clever Cloud organisation of the runner apps (`orga_...`) |
-| `RUNNER_APP_IDS` | required | Comma-separated ids of the runner apps (`app_...`). Their number is the pool size |
+| `RUNNER_APP_PREFIX` | `gitlab-runner-` | Every Docker app of the organisation whose name starts with this prefix is a runner of the pool |
 | `APP_FOLDER` | required, `dispatcher` | Tells Clever Cloud which folder to run |
 | `RUNNER_TAGS` | `clever` | Comma-separated tags of the runner |
 | `JOBS_PER_RUNNER` | `2` | Must equal the runners' `RUNNER_CONCURRENT` |
@@ -232,9 +236,9 @@ curl https://<dispatcher-app>.cleverapps.io/
   "at": "2026-11-24T16:30:00.000Z",
   "jobs": { "pending": 0, "running": 1 },
   "runners": [
-    { "id": "app_aaa", "up": true, "state": "SHOULD_BE_UP", "runningJobs": 1, "idleSince": null },
-    { "id": "app_bbb", "up": true, "state": "SHOULD_BE_UP", "runningJobs": 0, "idleSince": 1795537500000 },
-    { "id": "app_ccc", "up": false, "state": "SHOULD_BE_DOWN", "runningJobs": null, "idleSince": null }
+    { "id": "app_aaa", "name": "gitlab-runner-1", "up": true, "state": "SHOULD_BE_UP", "runningJobs": 1, "idleSince": null },
+    { "id": "app_bbb", "name": "gitlab-runner-2", "up": true, "state": "SHOULD_BE_UP", "runningJobs": 0, "idleSince": 1795537500000 },
+    { "id": "app_ccc", "name": "gitlab-runner-3", "up": false, "state": "SHOULD_BE_DOWN", "runningJobs": null, "idleSince": null }
   ],
   "actions": [],
   "dryRun": false
@@ -325,6 +329,8 @@ Removing the relay brings the failure back.
 | Symptom | Likely cause |
 |---|---|
 | Job stays pending, all runners stopped | Dispatcher in `DRY_RUN`, token expired, or job tags do not match. Check the status URL |
+| Status shows `Your CPU quota has been hit` | The Clever Cloud organisation refuses to start more instances (quota, or no payment method). The dispatcher retries at each poll |
+| Status shows an empty `runners` list | No app name starts with `RUNNER_APP_PREFIX`, or the API token cannot see the organisation |
 | Job stays pending, runners started | Tag mismatch, or every runner is full and the whole pool is started |
 | `Job failed: exit code 1` right after "Created fresh repository" | The job ran without the socket relay (old instance or image) |
 | Job stops silently during a heavy build, `exit code 1` or `137` | Out of memory on the runner. Larger flavor or `RUNNER_CONCURRENT=1` |
