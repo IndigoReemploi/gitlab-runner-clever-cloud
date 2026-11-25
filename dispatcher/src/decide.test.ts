@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, matchesRunner, parseRunningJobs, wantedRunners, type RunnerApp } from './decide.ts';
+import { decide as decideJobs, matchesRunner, parseRunningJobs, wantedRunners, type RunnerApp } from './decide.ts';
 
 const s = { jobsPerRunner: 2, idleStopMs: 300_000 };
 const NOW = 1_000_000;
 const stopped = (id: string): RunnerApp => ({ id, up: false, runningJobs: null, idleSince: null });
 const busy = (id: string, jobs = 1): RunnerApp => ({ id, up: true, runningJobs: jobs, idleSince: null });
 const idle = (id: string, forMs: number): RunnerApp => ({ id, up: true, runningJobs: 0, idleSince: NOW - forMs });
+// Most cases only depend on the number of running jobs.
+const decide = (running: number, apps: RunnerApp[], now: number, settings: typeof s, pending = 0) =>
+  decideJobs({ pending, running }, apps, now, settings);
 const starting = (id: string): RunnerApp => ({ id, up: true, runningJobs: null, idleSince: null });
 
 test('sizing: rounds up, capped by the pool size', () => {
@@ -16,14 +19,14 @@ test('sizing: rounds up, capped by the pool size', () => {
 });
 
 test('jobs waiting and everything stopped: starts just enough runners', () => {
-  assert.deepEqual(decide(3, [stopped('a'), stopped('b'), stopped('c')], NOW, s), [
+  assert.deepEqual(decide(0, [stopped('a'), stopped('b'), stopped('c')], NOW, s, 3), [
     { type: 'start', appId: 'a' },
     { type: 'start', appId: 'b' },
   ]);
 });
 
 test('a starting runner counts as capacity: no second start', () => {
-  assert.deepEqual(decide(1, [starting('a'), stopped('b')], NOW, s), []);
+  assert.deepEqual(decide(0, [starting('a'), stopped('b')], NOW, s, 1), []);
 });
 
 test('after a peak: stops the idle runner, keeps the busy ones', () => {
@@ -45,9 +48,17 @@ test('a runner with an unknown job count is never stopped', () => {
 });
 
 test('keeps as many idle runners as the active jobs still need', () => {
-  // 2 pending jobs need 1 runner: of two long-idle runners, only one is stopped.
+  // 2 running jobs need 1 runner: of two long-idle runners, only one is stopped.
   const apps = [idle('a', 400_000), idle('b', 400_000)];
   assert.deepEqual(decide(2, apps, NOW, s), [{ type: 'stop', appId: 'a' }]);
+});
+
+test('never stops a runner while jobs are waiting, even a long-idle surplus one', () => {
+  // 4 running + 6 pending need 5 runners out of 6: the idle one is about to
+  // take pending jobs, stopping it would kill them.
+  const apps = [busy('a', 2), busy('b', 2), idle('c', 400_000), idle('d', 10_000), idle('e', 10_000), idle('f', 10_000)];
+  assert.deepEqual(decide(4, apps, NOW, s, 6), []);
+  assert.deepEqual(decide(4, apps, NOW, s, 0), [{ type: 'stop', appId: 'c' }]);
 });
 
 test('tags: every job tag must be one of the runner tags', () => {

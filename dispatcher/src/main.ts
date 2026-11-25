@@ -62,7 +62,7 @@ async function tick(): Promise<void> {
   const apps = await Promise.all(discovered.map((app) => observe(app, now)));
   for (const id of idleSince.keys()) if (!apps.some((a) => a.id === id)) idleSince.delete(id);
   const nameOf = (appId: string) => apps.find((a) => a.id === appId)?.name ?? appId;
-  const actions = decide(jobs.pending + jobs.running, apps, now, settings);
+  const actions = decide(jobs, apps, now, settings);
   status = { at: new Date(now).toISOString(), jobs, runners: apps, actions, dryRun };
 
   // One line whenever what we observe changes, so quiet periods stay quiet.

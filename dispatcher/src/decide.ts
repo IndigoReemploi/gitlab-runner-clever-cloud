@@ -25,8 +25,10 @@ export function wantedRunners(activeJobs: number, poolSize: number, s: Settings)
   return Math.min(poolSize, Math.ceil(activeJobs / s.jobsPerRunner));
 }
 
-export function decide(activeJobs: number, apps: RunnerApp[], now: number, s: Settings): Action[] {
-  const wanted = wantedRunners(activeJobs, apps.length, s);
+export type JobCounts = { pending: number; running: number };
+
+export function decide(jobs: JobCounts, apps: RunnerApp[], now: number, s: Settings): Action[] {
+  const wanted = wantedRunners(jobs.pending + jobs.running, apps.length, s);
   const up = apps.filter((a) => a.up);
 
   if (up.length < wanted) {
@@ -35,6 +37,10 @@ export function decide(activeJobs: number, apps: RunnerApp[], now: number, s: Se
       .slice(0, wanted - up.length)
       .map((a) => ({ type: 'start', appId: a.id }));
   }
+
+  // No stop while jobs are waiting: an idle runner is about to pick one, and
+  // a stop order sent at that moment kills the job it has just taken.
+  if (jobs.pending > 0) return [];
 
   // Stop surplus runners, but only those known to be idle for long enough.
   // A runner whose job count is unknown is treated as busy.
