@@ -2,7 +2,7 @@
   "name": "gitlab-runner-dispatcher",
   "version": "0.1.0",
   "private": true,
-  "description": "Démarre, dimensionne et arrête l'app gitlab-runner sur Clever Cloud selon les jobs GitLab en attente",
+  "description": "Starts and stops a pool of GitLab runner apps on Clever Cloud, one app per runner, according to the pending and running GitLab CI jobs",
   "type": "module",
   "engines": {
     "node": ">=24"

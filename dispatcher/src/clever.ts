@@ -1,13 +1,25 @@
-// Same calls as `clever restart` and `clever stop`, made with an API token
-// (clever tokens create) against api-bridge.
+// Clever Cloud side of the dispatcher: lists the runner apps, starts and stops
+// them, and reads a runner's job count from its metrics endpoint.
+//
+// The API calls are the ones `clever restart` and `clever stop` make, sent to
+// api-bridge with an API token (`clever tokens create`).
 
 import { parseRunningJobs } from './decide.ts';
 
 export type CleverConfig = { apiUrl: string; token: string; orgId: string };
 
-export type RunnerAppInfo = { id: string; name: string; up: boolean; state: string; host: string | null };
+export type RunnerAppInfo = {
+  id: string;
+  name: string;
+  up: boolean;
+  state: string;
+  /** Public host name of the app, where the runner serves its metrics. */
+  host: string | null;
+};
 
 type ApiApp = { id: string; name: string; state: string; instance?: { type?: string }; vhosts?: { fqdn: string }[] };
+
+const STOPPED_STATE = 'SHOULD_BE_DOWN';
 
 async function call(cfg: CleverConfig, method: string, path: string): Promise<unknown> {
   const res = await fetch(`${cfg.apiUrl}/v2/organisations/${cfg.orgId}/applications${path}`, {
@@ -21,11 +33,11 @@ async function call(cfg: CleverConfig, method: string, path: string): Promise<un
 }
 
 /**
- * Discovers the runner apps of the organisation: every Docker app whose name
- * starts with the prefix. Adding or deleting such an app changes the pool at
- * the next poll, with no dispatcher change. Sorted by name, so runners start
- * in order. Only Docker apps count, so that a dispatcher sharing the prefix
- * (it is a Node app) never manages itself.
+ * Lists the pool: every Docker app of the organisation whose name starts with
+ * the prefix. Adding or deleting such an app changes the pool at the next
+ * poll, with no dispatcher change. Only Docker apps count, so that a
+ * dispatcher sharing the prefix (it is a Node app) never manages itself.
+ * Sorted by name, numbers compared as numbers, so runners start in order.
  */
 export async function listRunnerApps(cfg: CleverConfig, namePrefix: string): Promise<RunnerAppInfo[]> {
   const apps = (await call(cfg, 'GET', '')) as ApiApp[];
@@ -37,9 +49,9 @@ export async function listRunnerApps(cfg: CleverConfig, namePrefix: string): Pro
       return {
         id: app.id,
         name: app.name,
-        // SHOULD_BE_DOWN is the only "stopped" state; any other (running,
-        // deploying) counts as started, so the app is not restarted in a loop.
-        up: app.state !== 'SHOULD_BE_DOWN',
+        // Any state but the stopped one (running, deploying) counts as
+        // started, so that an app being deployed is not started again.
+        up: app.state !== STOPPED_STATE,
         state: app.state,
         host: fqdn ? fqdn.replace(/\/+$/, '') : null,
       };
