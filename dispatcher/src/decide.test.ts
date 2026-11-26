@@ -2,13 +2,25 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, matchesRunner, parseRunningJobs, wantedRunners, type JobCounts, type RunnerApp, type Settings } from './decide.ts';
 
-const settings: Settings = { jobsPerRunner: 2, idleStopMs: 300_000 };
+const settings: Settings = { jobsPerRunner: 2, idleStopMs: 300_000, unreachableMs: 180_000 };
 const NOW = 1_000_000;
 
-const stopped = (id: string): RunnerApp => ({ id, up: false, runningJobs: null, idleSince: null });
-const starting = (id: string): RunnerApp => ({ id, up: true, runningJobs: null, idleSince: null });
-const busy = (id: string, jobs = 1): RunnerApp => ({ id, up: true, runningJobs: jobs, idleSince: null });
-const idle = (id: string, forMs: number): RunnerApp => ({ id, up: true, runningJobs: 0, idleSince: NOW - forMs });
+const app = (id: string, fields: Partial<RunnerApp>): RunnerApp => ({
+  id,
+  up: true,
+  runningJobs: null,
+  idleSince: null,
+  unreachableSince: null,
+  startFailed: false,
+  ...fields,
+});
+const stopped = (id: string) => app(id, { up: false });
+const failedStart = (id: string) => app(id, { up: false, startFailed: true });
+/** Started, job count unknown for `forMs`. */
+const unreachable = (id: string, forMs: number) => app(id, { unreachableSince: NOW - forMs });
+const starting = (id: string) => unreachable(id, 10_000);
+const busy = (id: string, jobs = 1) => app(id, { runningJobs: jobs });
+const idle = (id: string, forMs: number) => app(id, { runningJobs: 0, idleSince: NOW - forMs });
 
 /** decide() at NOW with the settings above; a job count left out is 0. */
 const decideWith = (jobs: Partial<JobCounts>, apps: RunnerApp[]) =>
@@ -57,7 +69,7 @@ test('never stops a busy runner, even when it is surplus', () => {
 });
 
 test('never stops a runner that has jobs, whatever its idle timer says', () => {
-  const inconsistent: RunnerApp = { id: 'a', up: true, runningJobs: 1, idleSince: NOW - 400_000 };
+  const inconsistent = app('a', { runningJobs: 1, idleSince: NOW - 400_000 });
   assert.deepEqual(decideWith({ pending: 0, running: 0 }, [inconsistent]), []);
 });
 
@@ -69,6 +81,33 @@ test('an idle runner is kept until the idle delay has passed', () => {
 test('a runner with an unknown job count is never stopped', () => {
   assert.deepEqual(decideWith({ pending: 0, running: 0 }, [starting('a')]), []);
   assert.deepEqual(decideWith({ pending: 0, running: 0 }, [starting('a'), idle('b', 400_000)]), [{ type: 'stop', appId: 'b' }]);
+});
+
+test('a runner unreachable for too long no longer counts as capacity', () => {
+  // Before the delay it is a runner that starts; after it, the job it does
+  // not take gets another runner.
+  assert.deepEqual(decideWith({ pending: 1 }, [unreachable('a', 179_000), stopped('b')]), []);
+  assert.deepEqual(decideWith({ pending: 1 }, [unreachable('a', 180_000), stopped('b')]), [{ type: 'start', appId: 'b' }]);
+});
+
+test('an unreachable runner is never stopped, and its replacement is kept while needed', () => {
+  // 'a' may be running the 2 jobs. 'b', started in its place, is the only
+  // usable runner: stopping it as surplus would start it again at the next poll.
+  const apps = [unreachable('a', 3_600_000), idle('b', 400_000)];
+  assert.deepEqual(decideWith({ running: 2 }, apps), []);
+  assert.deepEqual(decideWith({ running: 0 }, apps), [{ type: 'stop', appId: 'b' }]);
+});
+
+test('an app whose last start order failed is tried after the others', () => {
+  const apps = [failedStart('a'), stopped('b'), stopped('c')];
+  assert.deepEqual(decideWith({ pending: 1 }, apps), [{ type: 'start', appId: 'b' }]);
+  assert.deepEqual(decideWith({ pending: 6 }, apps), [
+    { type: 'start', appId: 'b' },
+    { type: 'start', appId: 'c' },
+    { type: 'start', appId: 'a' },
+  ]);
+  // Nothing else left to start: it is tried again.
+  assert.deepEqual(decideWith({ pending: 1 }, [failedStart('a')]), [{ type: 'start', appId: 'a' }]);
 });
 
 test('keeps as many idle runners as the active jobs still need', () => {

@@ -1,95 +1,96 @@
-// Entry point: reads the configuration from the environment, polls GitLab and
-// Clever Cloud forever, and serves the last observation as JSON.
+// Entry point: loads the settings, polls GitLab and Clever Cloud forever, and
+// serves the last observation as JSON.
 
 import { createServer } from 'node:http';
-import { decide, type Action, type JobCounts, type RunnerApp, type Settings } from './decide.ts';
-import { countActiveJobs, type GitlabConfig } from './gitlab.ts';
+import { loadConfig, type Config } from './config.ts';
+import { decide, isUnreachable, type Action, type JobCounts, type RunnerApp } from './decide.ts';
+import { countActiveJobs } from './gitlab.ts';
 import * as clever from './clever.ts';
 
-function required(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`missing environment variable: ${name}`);
-  return value;
-}
-// An unset, non-numeric or zero value gives the fallback.
-const int = (name: string, fallback: number) => Number.parseInt(process.env[name] ?? '', 10) || fallback;
-const list = (value: string) => value.split(',').map((v) => v.trim()).filter(Boolean);
-
-const gitlabConfig: GitlabConfig = {
-  url: process.env.GITLAB_URL ?? 'https://gitlab.com',
-  token: required('GITLAB_TOKEN'),
-  group: required('GITLAB_GROUP'),
-  runnerTags: list(process.env.RUNNER_TAGS ?? 'clever'),
-};
-const cleverConfig: clever.CleverConfig = {
-  apiUrl: process.env.CLEVER_API_URL ?? 'https://api-bridge.clever-cloud.com',
-  token: process.env.CC_API_TOKEN ?? required('CLEVER_API_TOKEN'),
-  orgId: required('RUNNER_ORG_ID'),
-};
-// One Clever Cloud app per runner. The pool is every app of the organisation
-// whose name starts with this prefix, rediscovered at each poll.
-const appPrefix = process.env.RUNNER_APP_PREFIX ?? 'gitlab-runner-';
-const settings: Settings = {
-  // Must stay equal to RUNNER_CONCURRENT of the runner apps.
-  jobsPerRunner: int('JOBS_PER_RUNNER', 2),
-  idleStopMs: int('IDLE_STOP_SECONDS', 300) * 1000,
-};
-const pollMs = int('POLL_SECONDS', 30) * 1000;
-const dryRun = process.env.DRY_RUN === 'true';
-const verbose = process.env.VERBOSE === 'true';
+const config = loadConfigOrExit();
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
 
 type ObservedRunner = RunnerApp & { name: string; state: string };
 
-// App id -> since when (ms since epoch) the runner has been seen idle. Kept in
-// memory only: a dispatcher restart gives every idle runner a new full delay.
+// What the dispatcher remembers about each app, by app id. Kept in memory
+// only: a dispatcher restart gives every idle or unreachable runner a new full
+// delay, and forgets which start orders failed.
 const idleSinceByApp = new Map<string, number>();
+const unreachableSinceByApp = new Map<string, number>();
+const failedStarts = new Set<string>();
 let lastSummary = '';
 let status: Record<string, unknown> = { state: 'starting' };
+
+function loadConfigOrExit(): Config {
+  try {
+    return loadConfig(process.env);
+  } catch (err) {
+    console.error(`configuration error: ${err instanceof Error ? err.message : err}`);
+    process.exit(1);
+  }
+}
 
 async function poll(): Promise<void> {
   // If GitLab or Clever Cloud does not answer, these calls throw and the poll
   // ends here: nothing is decided, and above all nothing is stopped, on
   // missing information.
-  const jobs = await countActiveJobs(gitlabConfig);
+  const jobs = await countActiveJobs(config.gitlab);
   const now = Date.now();
-  const apps = await clever.listRunnerApps(cleverConfig, appPrefix);
+  const apps = await clever.listRunnerApps(config.clever, config.appPrefix);
   const runners = await Promise.all(apps.map((app) => observe(app, now)));
   forgetRemovedApps(runners);
 
-  const actions = decide(jobs, runners, now, settings);
+  const actions = decide(jobs, runners, now, config.settings);
   // Served as is: the field names of these objects are the status format.
-  status = { at: new Date(now).toISOString(), jobs, runners, actions, dryRun };
-  logSummary(jobs, runners);
+  status = { at: new Date(now).toISOString(), jobs, runners, actions, dryRun: config.dryRun };
+  logSummary(jobs, runners, now);
 
-  // A failed call throws: the actions left are dropped, and decided again at
-  // the next poll.
   const nameOf = (appId: string) => runners.find((runner) => runner.id === appId)?.name ?? appId;
-  for (const action of actions) await apply(action, nameOf(action.appId));
+  for (const action of actions) {
+    const sent = await apply(action, nameOf(action.appId));
+    // A failed start does not hold back the other starts: a late start is
+    // harmless. After a failed stop, the stops left wait for the next poll: by
+    // the time a call has failed, the observation they rely on may be stale.
+    if (!sent && action.type === 'stop') break;
+  }
 }
 
 async function observe(app: clever.RunnerAppInfo, now: number): Promise<ObservedRunner> {
   const runningJobs = app.up ? await clever.runningJobs(app.host) : null;
-  const idleSince = trackIdle(app.id, app.up && runningJobs === 0, now);
-  return { id: app.id, name: app.name, up: app.up, state: app.state, runningJobs, idleSince };
+  // Once the app is seen started, what happened to its last start order no
+  // longer matters.
+  if (app.up) failedStarts.delete(app.id);
+  return {
+    id: app.id,
+    name: app.name,
+    up: app.up,
+    state: app.state,
+    runningJobs,
+    idleSince: trackSince(idleSinceByApp, app.id, app.up && runningJobs === 0, now),
+    unreachableSince: trackSince(unreachableSinceByApp, app.id, app.up && runningJobs === null, now),
+    startFailed: failedStarts.has(app.id),
+  };
 }
 
 /**
- * Returns since when the app has been idle, null when it is not. The period
- * starts the first time the runner is seen idle and ends at any poll that
- * does not see it idle (busy, stopped, or job count unknown).
+ * Returns since when `holds` has been true for the app, null when it is not
+ * true now. The period starts at the first poll that sees it true and ends at
+ * the first poll that does not.
  */
-function trackIdle(appId: string, idle: boolean, now: number): number | null {
-  if (!idle) idleSinceByApp.delete(appId);
-  else if (!idleSinceByApp.has(appId)) idleSinceByApp.set(appId, now);
-  return idleSinceByApp.get(appId) ?? null;
+function trackSince(sinceByApp: Map<string, number>, appId: string, holds: boolean, now: number): number | null {
+  if (!holds) sinceByApp.delete(appId);
+  else if (!sinceByApp.has(appId)) sinceByApp.set(appId, now);
+  return sinceByApp.get(appId) ?? null;
 }
 
-/** Apps that left the pool (deleted or renamed) no longer need their idle period. */
+/** Apps that left the pool (deleted or renamed) no longer need to be remembered. */
 function forgetRemovedApps(pool: ObservedRunner[]): void {
-  for (const appId of idleSinceByApp.keys()) {
-    if (!pool.some((runner) => runner.id === appId)) idleSinceByApp.delete(appId);
+  const inPool = new Set(pool.map((runner) => runner.id));
+  for (const remembered of [idleSinceByApp, unreachableSinceByApp, failedStarts]) {
+    for (const appId of remembered.keys()) {
+      if (!inPool.has(appId)) remembered.delete(appId);
+    }
   }
 }
 
@@ -97,26 +98,46 @@ function forgetRemovedApps(pool: ObservedRunner[]): void {
  * Logs one line whenever the observation changes, so quiet periods stay
  * quiet. VERBOSE=true logs every poll.
  */
-function logSummary(jobs: JobCounts, runners: ObservedRunner[]): void {
+function logSummary(jobs: JobCounts, runners: ObservedRunner[], now: number): void {
   const up = runners.filter((runner) => runner.up);
   // An unknown job count (null) counts as busy, as it does in decide().
   const busy = up.filter((runner) => runner.runningJobs !== 0).length;
-  const summary = `jobs pending=${jobs.pending} running=${jobs.running}, runners up=${up.length}/${runners.length} busy=${busy}`;
-  if (verbose || summary !== lastSummary) log(summary);
+  const unreachable = up.filter((runner) => isUnreachable(runner, now, config.settings)).length;
+  let summary = `jobs pending=${jobs.pending} running=${jobs.running}, runners up=${up.length}/${runners.length} busy=${busy}`;
+  // Shown only when there is one: it is a runner that needs a human.
+  if (unreachable > 0) summary += ` unreachable=${unreachable}`;
+  if (config.verbose || summary !== lastSummary) log(summary);
   lastSummary = summary;
 }
 
-async function apply(action: Action, appName: string): Promise<void> {
-  log(`${dryRun ? '[dry-run] ' : ''}${action.type} ${appName}`);
-  if (dryRun) return;
-  if (action.type === 'start') {
-    await clever.start(cleverConfig, action.appId);
-  } else {
-    await clever.stop(cleverConfig, action.appId);
-    // Should Clever Cloud still report the app as started at the next poll,
-    // it gets a new idle delay instead of a second stop order.
-    idleSinceByApp.delete(action.appId);
+/**
+ * Sends one order to Clever Cloud. A failure is reported, not thrown: returns
+ * false, and the decision is taken again at the next poll.
+ */
+async function apply(action: Action, appName: string): Promise<boolean> {
+  log(`${config.dryRun ? '[dry-run] ' : ''}${action.type} ${appName}`);
+  if (config.dryRun) return true;
+  try {
+    if (action.type === 'start') {
+      await clever.start(config.clever, action.appId);
+    } else {
+      await clever.stop(config.clever, action.appId);
+      // Should Clever Cloud still report the app as started at the next poll,
+      // it gets a new idle delay instead of a second stop order.
+      idleSinceByApp.delete(action.appId);
+    }
+    return true;
+  } catch (err) {
+    if (action.type === 'start') failedStarts.add(action.appId);
+    reportError(err);
+    return false;
   }
+}
+
+/** The status keeps the last successful observation next to the error. */
+function reportError(err: unknown): void {
+  status = { ...status, error: String(err), errorAt: new Date().toISOString() };
+  log(`error: ${err}`);
 }
 
 async function pollForever(): Promise<void> {
@@ -124,11 +145,9 @@ async function pollForever(): Promise<void> {
     try {
       await poll();
     } catch (err) {
-      // The status keeps the last successful observation next to the error.
-      status = { ...status, error: String(err), errorAt: new Date().toISOString() };
-      log(`error: ${err}`);
+      reportError(err);
     }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    await new Promise((resolve) => setTimeout(resolve, config.pollMs));
   }
 }
 
@@ -136,7 +155,7 @@ async function pollForever(): Promise<void> {
 createServer((_req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(status));
-}).listen(Number(process.env.PORT ?? 8080), '0.0.0.0');
+}).listen(config.port, '0.0.0.0');
 
-log(`dispatcher started: group ${gitlabConfig.group}, tags ${gitlabConfig.runnerTags.join(',')}, runner apps "${appPrefix}*", ${JSON.stringify(settings)}, dryRun=${dryRun}`);
+log(`dispatcher started: group ${config.gitlab.group}, tags ${config.gitlab.runnerTags.join(',')}, runner apps "${config.appPrefix}*", ${JSON.stringify(config.settings)}, dryRun=${config.dryRun}`);
 void pollForever();
