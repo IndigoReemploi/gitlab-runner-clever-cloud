@@ -73,6 +73,12 @@ After a deployment, the old and the new instance coexist for 30 to 90 seconds.
 For a runner, both can take jobs during that time; the `system ID` on the
 second line of a job log tells which instance ran it.
 
+**Update the runner version.** Dependabot opens a pull request when a newer
+`gitlab/gitlab-runner` tag exists, and the CI checks that the image still
+builds. Merging the pull request deploys nothing: deploy each runner app as
+above, when it is idle. The default job image (`RUNNER_DEFAULT_IMAGE`,
+`alpine:3.21`) is not followed by Dependabot.
+
 **Run the dispatcher tests.**
 
 ```sh

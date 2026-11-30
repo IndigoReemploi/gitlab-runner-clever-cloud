@@ -1,0 +1,15 @@
+# Dependabot opens a pull request when a newer version exists. Merging one
+# deploys nothing: see "Update the runner version" in doc/operations.md.
+version: 2
+updates:
+  # gitlab/gitlab-runner tag in runner/Dockerfile.
+  - package-ecosystem: docker
+    directory: /runner
+    schedule:
+      interval: weekly
+
+  # Actions used by .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

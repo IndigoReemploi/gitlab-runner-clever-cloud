@@ -74,6 +74,9 @@ Removing the relay brings the failure back.
 | `dispatcher/src/clever.ts` | Clever Cloud API calls and runner metrics reading (unit tested) |
 | `dispatcher/src/config.ts` | Reads and checks the settings (unit tested) |
 | `dispatcher/src/main.ts` | Polling loop and status endpoint (not unit tested) |
+| `.github/workflows/dispatcher.yml` | Dispatcher tests, when `dispatcher/` changes |
+| `.github/workflows/runner-image.yml` | Runner image build, when `runner/` changes |
+| `.github/dependabot.yml` | Weekly pull requests for a newer `gitlab/gitlab-runner` tag and newer workflow actions |
 
 Both kinds of app are deployed from this repository. Each app selects its
 folder with the Clever Cloud variable `APP_FOLDER` (`runner` or `dispatcher`).

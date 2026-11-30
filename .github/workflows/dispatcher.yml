@@ -1,0 +1,25 @@
+name: Dispatcher
+
+# Only when the dispatcher, or this file, changes.
+on:
+  push:
+    branches: [main]
+    paths: ['dispatcher/**', '.github/workflows/dispatcher.yml']
+  pull_request:
+    paths: ['dispatcher/**', '.github/workflows/dispatcher.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # No install step: the dispatcher has no dependency.
+      - run: npm test
+        working-directory: dispatcher

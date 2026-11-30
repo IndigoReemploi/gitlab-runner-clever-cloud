@@ -1,0 +1,23 @@
+name: Runner image
+
+# Only when the runner image, or this file, changes. This covers the pull
+# requests Dependabot opens for a newer gitlab/gitlab-runner tag.
+on:
+  push:
+    branches: [main]
+    paths: ['runner/**', '.github/workflows/runner-image.yml']
+  pull_request:
+    paths: ['runner/**', '.github/workflows/runner-image.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --tag runner-under-test runner
+      - name: The image contains a working gitlab-runner
+        run: docker run --rm --entrypoint gitlab-runner runner-under-test --version
