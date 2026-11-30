@@ -1,10 +1,10 @@
 # GitLab runners on Clever Cloud
 
 <p align="center">
-  <img src="assets/logo.svg" alt="Clever Cloud × GitLab" width="240">
+  <img src="assets/logo.svg" alt="GitLab runners on Clever Cloud" width="120">
 </p>
 <p align="center">
-  <sub>Unofficial project, not affiliated with GitLab or Clever Cloud. Logos are trademarks of their respective owners.</sub>
+  <sub>Unofficial project, not affiliated with GitLab or Clever Cloud, whose names are trademarks of their respective owners.</sub>
 </p>
 
 Self-hosted GitLab CI runners for gitlab.com, running on Clever Cloud with the
@@ -408,3 +408,7 @@ Removing the relay brings the failure back.
 | Dispatcher does not start, log shows `configuration error` | A variable is missing or invalid; the message names it |
 | Cache never restored | `CACHE_S3_BUCKET` unset, or the app was not restarted after setting the Cellar variables |
 | Dispatcher status shows `Clever API ... HTTP 401` | Clever Cloud API token expired or revoked |
+
+## License
+
+[Apache License 2.0](LICENSE).

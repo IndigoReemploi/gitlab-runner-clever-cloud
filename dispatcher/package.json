@@ -2,6 +2,7 @@
   "name": "gitlab-runner-dispatcher",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "description": "Starts and stops a pool of GitLab runner apps on Clever Cloud, one app per runner, according to the pending and running GitLab CI jobs",
   "type": "module",
   "engines": {
