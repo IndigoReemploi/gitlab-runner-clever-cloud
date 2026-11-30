@@ -8,6 +8,34 @@ cover the settings, the cache and day-to-day operations.
 > Run trusted projects only: a job gets control of the instance it runs on.
 > See the [limitations](../README.md#limitations).
 
+## What you will set up
+
+```mermaid
+flowchart BT
+    subgraph gitlab["gitlab.com"]
+        jobs["<b>CI jobs</b><br/>with the tag clever"]
+    end
+
+    subgraph clever["Clever Cloud"]
+        runners["<b>Runner apps</b><br/>gitlab-runner-1 ... N<br/>stopped until needed"]
+        dispatcher["<b>Dispatcher</b><br/>one small app, always on"]
+    end
+
+    dispatcher -- "(1) counts the waiting and<br/>running jobs, every 30 s" --> jobs
+    dispatcher -- "(2) starts runners,<br/>(5) stops the idle ones<br/>(Clever Cloud API)" --> runners
+    runners -- "(3) take the jobs,<br/>send back logs and results" --> jobs
+    dispatcher -- "(4) reads their job count<br/>(Network Group)" --> runners
+```
+
+The numbers follow a job from the moment it is created. The dispatcher sees
+it waiting (1) and starts a runner app (2), which takes the job and runs it
+(3). The dispatcher keeps reading how many jobs each runner is executing (4)
+and stops a runner once it has been idle for 5 minutes (5).
+
+Every arrow starts from Clever Cloud: GitLab never calls the dispatcher or the
+runners. The dispatcher reads the runners through a private network, so the
+runner apps need no public address.
+
 ## Before you start
 
 - A Clever Cloud organisation with a payment method, and the `clever` CLI
