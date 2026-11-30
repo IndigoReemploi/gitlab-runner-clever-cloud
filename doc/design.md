@@ -70,10 +70,10 @@ Removing the relay brings the failure back.
 | `runner/deploy.sh` | Creates and deploys one runner app |
 | `runner/create-pool.sh` | Creates and deploys a pool of N runner apps |
 | `dispatcher/src/decide.ts` | Decision rules (pure functions, unit tested) |
-| `dispatcher/src/gitlab.ts` | Counts active jobs with one GraphQL query |
-| `dispatcher/src/clever.ts` | Clever Cloud API calls and runner metrics reading |
+| `dispatcher/src/gitlab.ts` | Counts active jobs with one GraphQL query (unit tested) |
+| `dispatcher/src/clever.ts` | Clever Cloud API calls and runner metrics reading (unit tested) |
 | `dispatcher/src/config.ts` | Reads and checks the settings (unit tested) |
-| `dispatcher/src/main.ts` | Polling loop and status endpoint |
+| `dispatcher/src/main.ts` | Polling loop and status endpoint (not unit tested) |
 
 Both kinds of app are deployed from this repository. Each app selects its
 folder with the Clever Cloud variable `APP_FOLDER` (`runner` or `dispatcher`).

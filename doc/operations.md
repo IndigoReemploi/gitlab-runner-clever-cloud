@@ -77,6 +77,7 @@ second line of a job log tells which instance ran it.
 
 ```sh
 cd dispatcher && npm test
+npm run coverage      # the same tests, with a coverage report
 ```
 
 ## Troubleshooting
