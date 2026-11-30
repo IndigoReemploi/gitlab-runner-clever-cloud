@@ -32,7 +32,7 @@ Inspired by [CleverCloud/gitlab-runner-generators](https://github.com/CleverClou
 | Runner app, `docker` executor, Cellar cache | Working, validated with real jobs |
 | Dispatcher, first version (one app scaled from 0 to N instances) | Validated with real jobs, then replaced by the pool version. No longer in the code, see the git history |
 | Dispatcher, pool version described here (one app per runner) | Validated with real jobs on a 3-runner test pool: cold start, peak, stopping idle runners while others keep working. In use since 2026-11-25 on a pool of 6 runners, flavor L |
-| Runner metrics read through a Network Group, runner apps without a public domain | Reading through the group in use since 2026-11-30 on the pool of 6 runners. Running a runner app without a public domain has not been tested yet |
+| Runner metrics read through a Network Group, runner apps without a public domain | In use since 2026-11-30 on the pool of 6 runners. Checked on a started runner without a public domain: its former address answers 404, the dispatcher reads its job count and stops it once idle |
 
 ## How it works
 
