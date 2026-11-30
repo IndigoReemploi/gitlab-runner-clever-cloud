@@ -172,7 +172,8 @@ curl "https://$(clever domain --alias dispatcher | tr -d ' /')/"
 | The status shows `Your CPU quota has been hit` | The organisation has a payment method |
 
 More cases are in the [troubleshooting](operations.md#troubleshooting)
-table.
+table. If none matches, [open an issue](https://github.com/IndigoReemploi/gitlab-runner-clever-cloud/issues),
+without the tokens and ids of your setup: issues are public.
 
 ## Next steps
 

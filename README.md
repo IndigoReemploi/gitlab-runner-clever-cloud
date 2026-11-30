@@ -138,6 +138,17 @@ Things to know:
   same time, it can miss jobs meant for this pool and start too few runners.
   Jobs in child pipelines (`trigger: include:`) are never counted.
 
+## Questions and feedback
+
+A question, a step of the quickstart that does not work, a setup this was not
+tested on: [open an issue](https://github.com/IndigoReemploi/gitlab-runner-clever-cloud/issues).
+Reports from other setups are welcome, whether it worked or not. This is a
+proof of concept maintained on a best-effort basis, so an answer can take a
+while.
+
+Issues are public. Remove tokens, app ids and organisation names from the logs
+and commands you paste.
+
 ## License
 
 [Apache License 2.0](LICENSE).
