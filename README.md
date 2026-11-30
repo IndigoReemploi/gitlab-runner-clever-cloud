@@ -3,9 +3,6 @@
 <p align="center">
   <img src="assets/logo.svg" alt="GitLab runners on Clever Cloud" width="120">
 </p>
-<p align="center">
-  <sub>Unofficial project, not affiliated with GitLab or Clever Cloud, whose names are trademarks of their respective owners.</sub>
-</p>
 
 Self-hosted GitLab CI runners for gitlab.com, running on Clever Cloud with the
 `docker` executor, plus a small dispatcher that starts runners when jobs are
@@ -35,7 +32,7 @@ Inspired by [CleverCloud/gitlab-runner-generators](https://github.com/CleverClou
 | Runner app, `docker` executor, Cellar cache | Working, validated with real jobs |
 | Dispatcher, first version (one app scaled from 0 to N instances) | Validated with real jobs, then replaced by the pool version. No longer in the code, see the git history |
 | Dispatcher, pool version described here (one app per runner) | Validated with real jobs on a 3-runner test pool: cold start, peak, stopping idle runners while others keep working. In use since 2026-11-25 on a pool of 6 runners, flavor L |
-| Runner metrics read through a Network Group, runner apps without a public domain | Reading through the group validated on one runner on 2026-11-30. Running a runner app without a public domain has not been tested yet |
+| Runner metrics read through a Network Group, runner apps without a public domain | Reading through the group in use since 2026-11-30 on the pool of 6 runners. Running a runner app without a public domain has not been tested yet |
 
 ## How it works
 
