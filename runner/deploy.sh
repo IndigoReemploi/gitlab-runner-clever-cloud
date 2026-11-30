@@ -3,9 +3,10 @@
 # Run it once per runner of the pool, with a different APP_NAME each time,
 # or use create-pool.sh.
 # Prerequisites: `clever login` and `clever features enable ng` done, git
-# repository with at least one commit, Network Group created (see the README).
+# repository with at least one commit, Network Group created (see
+# doc/quickstart.md).
 #
-# With a shared configuration add-on (recommended, see the README):
+# With a shared configuration add-on (recommended, see doc/configuration.md):
 #   CLEVER_ORG="my-org" NETWORK_GROUP="gitlab-runners" CONFIG_ADDON="gitlab-runner-config" \
 #     APP_NAME="gitlab-runner-1" ./runner/deploy.sh
 #
