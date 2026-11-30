@@ -3,7 +3,7 @@
 # Existing apps are redeployed, missing ones are created, so it can be run
 # again with a larger number to grow the pool.
 #
-#   CLEVER_ORG="my-org" RUNNER_TOKEN="glrt-..." ./runner/create-pool.sh 4
+#   CLEVER_ORG="my-org" NETWORK_GROUP="gitlab-runners" RUNNER_TOKEN="glrt-..." ./runner/create-pool.sh 4
 #
 # Optional: APP_PREFIX (default gitlab-runner-, must match the dispatcher's
 # RUNNER_APP_PREFIX), plus everything runner/deploy.sh accepts.

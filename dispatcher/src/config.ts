@@ -45,6 +45,7 @@ export function loadConfig(env: Env): Config {
       apiUrl: baseUrl(env, 'CLEVER_API_URL', 'https://api-bridge.clever-cloud.com'),
       token: required(env, 'CC_API_TOKEN', 'CLEVER_API_TOKEN'),
       orgId: required(env, 'RUNNER_ORG_ID'),
+      networkGroupId: networkGroupId(env, 'RUNNER_NETWORK_GROUP_ID'),
     },
     appPrefix: text(env, 'RUNNER_APP_PREFIX', 'gitlab-runner-'),
     settings: {
@@ -95,6 +96,17 @@ function flag(env: Env, name: string): boolean {
   if (raw === undefined || raw === 'false') return false;
   if (raw === 'true') return true;
   throw new Error(`${name}="${raw}" is neither true nor false`);
+}
+
+/**
+ * The id is part of the host name the runners' metrics are read from: a label
+ * or a mistyped id would leave every started runner unreadable, so never
+ * stopped.
+ */
+function networkGroupId(env: Env, name: string): string {
+  const raw = required(env, name);
+  if (!/^ng_[0-9a-f-]+$/.test(raw)) throw new Error(`${name}="${raw}" is not a Network Group id (ng_...)`);
+  return raw;
 }
 
 /** An http(s) URL without its trailing slash, ready to be followed by a path. */

@@ -57,7 +57,7 @@ async function poll(): Promise<void> {
 }
 
 async function observe(app: clever.RunnerAppInfo, now: number): Promise<ObservedRunner> {
-  const runningJobs = app.up ? await clever.runningJobs(app.host) : null;
+  const runningJobs = app.up ? await clever.runningJobs(config.clever, app.id) : null;
   // Once the app is seen started, what happened to its last start order no
   // longer matters.
   if (app.up) failedStarts.delete(app.id);

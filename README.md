@@ -35,6 +35,7 @@ Inspired by [CleverCloud/gitlab-runner-generators](https://github.com/CleverClou
 | Runner app, `docker` executor, Cellar cache | Working, validated with real jobs |
 | Dispatcher, first version (one app scaled from 0 to N instances) | Validated with real jobs, then replaced by the pool version. No longer in the code, see the git history |
 | Dispatcher, pool version described here (one app per runner) | Validated with real jobs on a 3-runner test pool: cold start, peak, stopping idle runners while others keep working. In use since 2026-11-25 on a pool of 6 runners, flavor L |
+| Runner metrics read through a Network Group, runner apps without a public domain | Reading through the group validated on one runner on 2026-11-30. Running a runner app without a public domain has not been tested yet |
 
 ## How it works
 
@@ -42,7 +43,7 @@ Inspired by [CleverCloud/gitlab-runner-generators](https://github.com/CleverClou
                  every 30 s                       start / stop one app
   gitlab.com  <--------------  dispatcher (nano)  -------------------->  Clever Cloud API
       ^                             |
-      |  jobs                       |  reads each runner's job count (/metrics)
+      |  jobs                       |  reads each runner's job count (/metrics, private network)
       |                             v
       +----------------------  gitlab-runner-1 ... gitlab-runner-N  (one instance each)
 ```
@@ -55,6 +56,9 @@ Inspired by [CleverCloud/gitlab-runner-generators](https://github.com/CleverClou
 - **Dispatcher** (Node app, `dispatcher/` folder). Always on. It polls GitLab
   and starts or stops runner apps. It finds them by name: every app of the
   organisation whose name starts with `RUNNER_APP_PREFIX` is part of the pool.
+- **Network Group**. A private network that Clever Cloud sets up between the
+  apps linked to it, at no extra cost. The dispatcher reads each runner's job
+  count through it, so the runner apps need no public address and have none.
 
 ### Why one app per runner
 
@@ -68,7 +72,8 @@ its own: only one runner is affected.
 
 Every `POLL_SECONDS` the dispatcher counts the pending and running jobs of the
 GitLab group that carry the runner tag, and reads the job count of each started
-runner from its `/metrics` endpoint. It then applies these rules:
+runner from its `/metrics` endpoint, through the Network Group. It then applies
+these rules:
 
 | Situation | Action |
 |---|---|
@@ -135,7 +140,19 @@ folder with the Clever Cloud variable `APP_FOLDER` (`runner` or `dispatcher`).
 Prerequisites: the `clever` CLI, logged in (`clever login`), and the Owner
 role on the GitLab group.
 
-### 1. Runner apps
+### 1. Network Group
+
+Create the private network the dispatcher and the runners will share. The
+`ng` commands of the CLI are behind a feature flag; the Clever Cloud console
+offers the same actions.
+
+```sh
+clever features enable ng
+clever ng create gitlab-runners --org "my-org"
+clever ng --org "my-org"        # shows its id, ng_..., needed by the dispatcher
+```
+
+### 2. Runner apps
 
 1. In GitLab, open the group, then Build > Runners > New group runner. Give it
    the tag `clever`, leave "Run untagged jobs" off, and copy the `glrt-...`
@@ -155,9 +172,14 @@ role on the GitLab group.
    named `gitlab-runner-1` to `gitlab-runner-4`:
 
    ```sh
-   CLEVER_ORG="my-org" CONFIG_ADDON="gitlab-runner-config" CACHE_ADDON="my-cellar" \
+   CLEVER_ORG="my-org" NETWORK_GROUP="gitlab-runners" \
+     CONFIG_ADDON="gitlab-runner-config" CACHE_ADDON="my-cellar" \
      ./runner/create-pool.sh 4
    ```
+
+   Each app is linked to the Network Group and loses its public domain: on
+   the port of its metrics, GitLab Runner also serves the URL of every running
+   job and Go profiling, and it has no setting to turn them off.
 
    `CACHE_ADDON` is optional: it links an existing Cellar add-on, which
    provides the three `CELLAR_ADDON_*` variables. Create the bucket named in
@@ -169,7 +191,8 @@ role on the GitLab group.
    poll.
 
    ```sh
-   CLEVER_ORG="my-org" CONFIG_ADDON="gitlab-runner-config" CACHE_ADDON="my-cellar" \
+   CLEVER_ORG="my-org" NETWORK_GROUP="gitlab-runners" \
+     CONFIG_ADDON="gitlab-runner-config" CACHE_ADDON="my-cellar" \
      APP_NAME="gitlab-runner-5" ./runner/deploy.sh
    ```
 
@@ -207,7 +230,7 @@ Runner settings, from the configuration add-on or set on each app:
 The three `CELLAR_ADDON_*` variables are injected automatically when a Cellar
 add-on is linked to the app.
 
-### 2. Dispatcher app
+### 3. Dispatcher app
 
 1. Create a GitLab group access token: role Reporter, scope `read_api` only.
 2. Create a Clever Cloud API token. It belongs to the account logged in to
@@ -217,8 +240,8 @@ add-on is linked to the app.
    clever tokens create gitlab-dispatcher
    ```
 
-3. Create the app and set its variables. Give it a name that does not start
-   with `RUNNER_APP_PREFIX`:
+3. Create the app, link it to the Network Group and set its variables. Give
+   it a name that does not start with `RUNNER_APP_PREFIX`:
 
    ```sh
    clever create --type node gitlab-dispatcher --org "my-org" --alias dispatcher
@@ -226,6 +249,8 @@ add-on is linked to the app.
    clever env set --alias dispatcher APP_FOLDER dispatcher
    clever env set --alias dispatcher GITLAB_GROUP my-group
    clever env set --alias dispatcher RUNNER_ORG_ID orga_...
+   clever env set --alias dispatcher RUNNER_NETWORK_GROUP_ID ng_...
+   clever ng link app_... gitlab-runners --org "my-org"   # the dispatcher's app id
    ```
 
    Set the two tokens in the Clever Cloud console rather than on the command
@@ -240,6 +265,7 @@ Dispatcher variables:
 | `GITLAB_GROUP` | required | Full path of the GitLab group to watch |
 | `CC_API_TOKEN` or `CLEVER_API_TOKEN` | required | Clever Cloud API token |
 | `RUNNER_ORG_ID` | required | Clever Cloud organisation of the runner apps (`orga_...`) |
+| `RUNNER_NETWORK_GROUP_ID` | required | Id (`ng_...`, not the label) of the Network Group the dispatcher and the runner apps are linked to |
 | `RUNNER_APP_PREFIX` | `gitlab-runner-` | Every Docker app of the organisation whose name starts with this prefix is a runner of the pool |
 | `APP_FOLDER` | required, `dispatcher` | Tells Clever Cloud which folder to run |
 | `RUNNER_TAGS` | `clever` | Comma-separated tags of the runner |
@@ -253,7 +279,7 @@ Dispatcher variables:
 | `CLEVER_API_URL` | `https://api-bridge.clever-cloud.com` | Clever Cloud API endpoint for API tokens |
 
 The dispatcher checks these values when it starts and refuses to start on an
-invalid one, naming the variable: a duration or a count that is not a whole
+invalid one, naming the variable: a Network Group given by its label, a duration or a count that is not a whole
 number of at least 1, `DRY_RUN` or `VERBOSE` set to anything but `true` or
 `false`, a URL that is not http(s). A blank variable counts as unset.
 
@@ -309,6 +335,15 @@ field appears when the last poll, or one of its orders, failed.
 ```sh
 clever logs --alias dispatcher        # state changes, actions taken and errors
 clever logs --alias gitlab-runner-1   # runner and job activity
+```
+
+**Read a runner's metrics by hand.** They are reachable from the apps of the
+Network Group only, for example from the dispatcher's instance, while the
+runner is started. Write the two ids with hyphens instead of underscores:
+
+```sh
+clever ssh --alias dispatcher
+curl http://app-<runner-app-id>.m.ng-<network-group-id>.cc-ng.cloud:8080/metrics
 ```
 
 **Switch the dispatcher on or off.**
@@ -378,9 +413,11 @@ Removing the relay brings the failure back.
 - **A runner that stops answering is never stopped by the dispatcher.** It
   may be running jobs. The dispatcher starts another runner in its place and
   shows `unreachable=1` in its log; stopping or repairing the app is up to you.
-- **Runner metrics and dispatcher status are public.** The dispatcher reads
-  each runner's job count from its public `/metrics` URL, and its own status
-  URL is open too. They expose counters, app names and app ids, no secret.
+- **The dispatcher status is public.** Its status URL is open and gives job
+  counts, app names and app ids, no secret.
+- **Every member of the Network Group reaches the runners' port.** That port
+  also serves the URL of every running job and Go profiling. Link only the
+  dispatcher and the runner apps to the group.
 - **Tokens expire.** The GitLab group access token and the Clever Cloud API
   token both have an expiry date. When one expires, the dispatcher reports an
   error and stops acting; stopped runners then stay stopped.
@@ -403,8 +440,9 @@ Removing the relay brings the failure back.
 | Job stays pending, a runner is started and idle | `RUNNER_TOKEN` is the token of another GitLab runner (other tags), or is malformed: the runner logs then show `403` |
 | `Job failed: exit code 1` right after "Created fresh repository" | The job ran without the socket relay (old instance or image) |
 | Job stops silently during a heavy build, `exit code 1` or `137` | Out of memory on the runner. Larger flavor or `RUNNER_CONCURRENT=1` |
-| An idle runner is never stopped | A job for the pool stays pending, or the runner's `/metrics` URL cannot be read, so it is treated as busy. Check `jobs` and `runningJobs` in the status URL |
+| An idle runner is never stopped | A job for the pool stays pending, or the runner's metrics cannot be read, so it is treated as busy. Check `jobs` and `runningJobs` in the status URL |
 | Dispatcher log line ends with `unreachable=1` | A started runner has not answered on `/metrics` for `UNREACHABLE_SECONDS`: failed deployment, crash or overloaded instance. Check that app's logs |
+| Every started runner shows `runningJobs: null` and is never stopped | The dispatcher or the runner apps are not linked to the Network Group, or `RUNNER_NETWORK_GROUP_ID` is the id of another group |
 | Dispatcher does not start, log shows `configuration error` | A variable is missing or invalid; the message names it |
 | Cache never restored | `CACHE_S3_BUCKET` unset, or the app was not restarted after setting the Cellar variables |
 | Dispatcher status shows `Clever API ... HTTP 401` | Clever Cloud API token expired or revoked |

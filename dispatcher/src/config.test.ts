@@ -2,13 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadConfig, type Env } from './config.ts';
 
-const minimal: Env = { GITLAB_TOKEN: 'gitlab', GITLAB_GROUP: 'my/group', CC_API_TOKEN: 'clever', RUNNER_ORG_ID: 'orga_x' };
+const minimal: Env = {
+  GITLAB_TOKEN: 'gitlab',
+  GITLAB_GROUP: 'my/group',
+  CC_API_TOKEN: 'clever',
+  RUNNER_ORG_ID: 'orga_x',
+  RUNNER_NETWORK_GROUP_ID: 'ng_0a1b-2c3d',
+};
 const load = (extra: Env = {}) => loadConfig({ ...minimal, ...extra });
 
-test('only the four required variables: every other setting has a default', () => {
+test('only the five required variables: every other setting has a default', () => {
   assert.deepEqual(load(), {
     gitlab: { url: 'https://gitlab.com', token: 'gitlab', group: 'my/group', runnerTags: ['clever'] },
-    clever: { apiUrl: 'https://api-bridge.clever-cloud.com', token: 'clever', orgId: 'orga_x' },
+    clever: { apiUrl: 'https://api-bridge.clever-cloud.com', token: 'clever', orgId: 'orga_x', networkGroupId: 'ng_0a1b-2c3d' },
     appPrefix: 'gitlab-runner-',
     settings: { jobsPerRunner: 2, idleStopMs: 300_000, unreachableMs: 180_000 },
     pollMs: 30_000,
@@ -19,7 +25,7 @@ test('only the four required variables: every other setting has a default', () =
 });
 
 test('a missing required variable is named in the error', () => {
-  for (const name of ['GITLAB_TOKEN', 'GITLAB_GROUP', 'RUNNER_ORG_ID']) {
+  for (const name of ['GITLAB_TOKEN', 'GITLAB_GROUP', 'RUNNER_ORG_ID', 'RUNNER_NETWORK_GROUP_ID']) {
     assert.throws(() => load({ [name]: undefined }), new RegExp(`missing environment variable: ${name}`));
   }
   assert.throws(() => load({ CC_API_TOKEN: undefined }), /missing environment variable: CC_API_TOKEN or CLEVER_API_TOKEN/);
@@ -68,6 +74,13 @@ test('flags accept true and false only', () => {
   // DRY_RUN=1 read as "false" would act for real against the operator's intent.
   assert.throws(() => load({ DRY_RUN: '1' }), /DRY_RUN="1" is neither true nor false/);
   assert.throws(() => load({ VERBOSE: 'yes' }), /VERBOSE/);
+});
+
+test('the Network Group is given by its id, not by its label', () => {
+  assert.equal(load({ RUNNER_NETWORK_GROUP_ID: ' ng_5e6f7a8b-1111 ' }).clever.networkGroupId, 'ng_5e6f7a8b-1111');
+  for (const value of ['gitlab-runners', 'ng-5e6f7a8b', 'app_5e6f7a8b']) {
+    assert.throws(() => load({ RUNNER_NETWORK_GROUP_ID: value }), /RUNNER_NETWORK_GROUP_ID=".*" is not a Network Group id/, value);
+  }
 });
 
 test('runner tags: comma-separated, trimmed, at least one', () => {
