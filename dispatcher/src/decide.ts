@@ -25,9 +25,19 @@ export type RunnerApp = {
   unreachableSince: number | null;
   /** true when the last start order sent for this app failed. */
   startFailed: boolean;
+  /**
+   * Date (ms since epoch) of its last deployment, when that deployment failed
+   * and left the app without an instance; null otherwise. Clever Cloud still
+   * reports such an app as started, and does not deploy it again by itself.
+   */
+  failedDeploymentAt: number | null;
 };
 
 export type Action = { type: 'start' | 'stop'; appId: string };
+
+// An app whose deployment failed is deployed again at most this often, so
+// that an app that cannot start (broken image) is not deployed at every poll.
+const FAILED_DEPLOYMENT_RETRY_MS = 60_000;
 
 /** Runners needed for the active jobs (pending and running), capped by the pool size. */
 export function wantedRunners(activeJobs: number, poolSize: number, settings: Settings): number {
@@ -39,10 +49,10 @@ export function decide(jobs: JobCounts, apps: RunnerApp[], now: number, settings
   const wanted = wantedRunners(jobs.pending + jobs.running, apps.length, settings);
   // The same count serves both branches: a replacement started for an
   // unreachable runner is then not seen as surplus and stopped again.
-  const usable = apps.filter((app) => app.up && !isUnreachable(app, now, settings));
+  const usable = apps.filter((app) => app.up && app.failedDeploymentAt === null && !isUnreachable(app, now, settings));
 
   if (usable.length < wanted) {
-    return startCandidates(apps)
+    return startCandidates(apps, now)
       .slice(0, wanted - usable.length)
       .map((app) => ({ type: 'start', appId: app.id }));
   }
@@ -61,7 +71,7 @@ export function decide(jobs: JobCounts, apps: RunnerApp[], now: number, settings
 
 /**
  * A started runner whose job count has stayed unknown for longer than a start
- * takes: failed deployment, crashed or overloaded instance. It is still never
+ * takes: crashed or overloaded instance. It is still never
  * stopped, since it may be running jobs, but it no longer counts as capacity,
  * so that the jobs it does not take get another runner.
  */
@@ -70,12 +80,22 @@ export function isUnreachable(app: RunnerApp, now: number, settings: Settings): 
 }
 
 /**
- * Stopped apps in start order. Those whose last start order failed go last:
- * one app that cannot start must not hold back the others.
+ * Apps a start order can be sent to, in start order: the stopped ones, then
+ * the ones whose deployment failed, which the same order deploys again. Those
+ * that already failed to start go last: one app that cannot start must not
+ * hold back the others.
  */
-function startCandidates(apps: RunnerApp[]): RunnerApp[] {
+function startCandidates(apps: RunnerApp[], now: number): RunnerApp[] {
   const stopped = apps.filter((app) => !app.up);
-  return [...stopped.filter((app) => !app.startFailed), ...stopped.filter((app) => app.startFailed)];
+  return [
+    ...stopped.filter((app) => !app.startFailed),
+    ...stopped.filter((app) => app.startFailed),
+    ...apps.filter((app) => app.up && failedDeploymentCanBeRetried(app, now)),
+  ];
+}
+
+function failedDeploymentCanBeRetried(app: RunnerApp, now: number): boolean {
+  return app.failedDeploymentAt !== null && now - app.failedDeploymentAt >= FAILED_DEPLOYMENT_RETRY_MS;
 }
 
 /** A runner whose job count is unknown is treated as busy, never as idle. */

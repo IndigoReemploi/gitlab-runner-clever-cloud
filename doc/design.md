@@ -19,6 +19,7 @@ these rules:
 | A runner's job count cannot be read (starting, overloaded) | Treated as busy, never stopped |
 | A started runner stays unreadable for `UNREACHABLE_SECONDS` | Still never stopped, but no longer counted as started: another runner is started for the jobs it does not take |
 | A start order fails | The other starts are still sent, and that app is tried last from then on |
+| A runner's deployment fails and leaves it without an instance | No longer counted as started: another runner is started at the next poll. That app is deployed again after the stopped ones, at most once a minute |
 | GitLab or Clever Cloud does not answer | Nothing. It never stops anything on missing information |
 
 The number of runners needed is `ceil(active jobs / JOBS_PER_RUNNER)`, capped by

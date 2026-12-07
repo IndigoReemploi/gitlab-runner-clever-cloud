@@ -27,6 +27,7 @@ export type RunnerAppInfo = {
 };
 
 type ApiApp = { id: string; name: string; state: string; instance?: { type?: string } };
+type ApiDeployment = { date: number; state: string; action: string };
 
 // The port Clever Cloud maps to the runner's container, the only one that can
 // be reached through the Network Group when the Docker socket is mounted.
@@ -73,6 +74,25 @@ export async function start(cfg: CleverConfig, appId: string): Promise<void> {
 
 export async function stop(cfg: CleverConfig, appId: string): Promise<void> {
   await call(cfg, 'DELETE', `/${appId}/instances`);
+}
+
+/**
+ * Date (ms since epoch) of the app's last deployment when that deployment
+ * failed and left the app without an instance; null otherwise.
+ *
+ * After such a failure Clever Cloud keeps reporting the app as started and
+ * does not deploy it again: without this check it would look like a runner
+ * that is starting, then like one that does not answer.
+ *
+ * The instances are read too because a failed deployment does not prove that
+ * nothing runs: an instance of an earlier deployment may still be there, with
+ * jobs, and a new start order would replace it.
+ */
+export async function failedDeploymentDate(cfg: CleverConfig, appId: string): Promise<number | null> {
+  const [last] = (await call(cfg, 'GET', `/${appId}/deployments?limit=1`)) as ApiDeployment[];
+  if (last?.state !== 'FAIL' || last.action !== 'DEPLOY') return null;
+  const instances = (await call(cfg, 'GET', `/${appId}/instances`)) as unknown[];
+  return instances.length === 0 ? last.date : null;
 }
 
 /**

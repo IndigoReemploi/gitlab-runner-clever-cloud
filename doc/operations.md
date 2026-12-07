@@ -15,19 +15,21 @@ curl https://<dispatcher-app>.cleverapps.io/
   "at": "2026-11-24T16:30:00.000Z",
   "jobs": { "pending": 0, "running": 1 },
   "runners": [
-    { "id": "app_aaa", "name": "gitlab-runner-1", "up": true, "state": "SHOULD_BE_UP", "runningJobs": 1, "idleSince": null, "unreachableSince": null, "startFailed": false },
-    { "id": "app_bbb", "name": "gitlab-runner-2", "up": true, "state": "SHOULD_BE_UP", "runningJobs": 0, "idleSince": 1795537500000, "unreachableSince": null, "startFailed": false },
-    { "id": "app_ccc", "name": "gitlab-runner-3", "up": false, "state": "SHOULD_BE_DOWN", "runningJobs": null, "idleSince": null, "unreachableSince": null, "startFailed": false }
+    { "id": "app_aaa", "name": "gitlab-runner-1", "up": true, "state": "SHOULD_BE_UP", "runningJobs": 1, "idleSince": null, "unreachableSince": null, "startFailed": false, "failedDeploymentAt": null },
+    { "id": "app_bbb", "name": "gitlab-runner-2", "up": true, "state": "SHOULD_BE_UP", "runningJobs": 0, "idleSince": 1795537500000, "unreachableSince": null, "startFailed": false, "failedDeploymentAt": null },
+    { "id": "app_ccc", "name": "gitlab-runner-3", "up": false, "state": "SHOULD_BE_DOWN", "runningJobs": null, "idleSince": null, "unreachableSince": null, "startFailed": false, "failedDeploymentAt": null }
   ],
   "actions": [],
   "dryRun": false
 }
 ```
 
-`idleSince` and `unreachableSince` are timestamps in milliseconds.
-`unreachableSince` is set while a started runner's job count cannot be read,
-`startFailed` when the last start order sent for that app failed. An `error`
-field appears when the last poll, or one of its orders, failed.
+`idleSince`, `unreachableSince` and `failedDeploymentAt` are timestamps in
+milliseconds. `unreachableSince` is set while a started runner's job count
+cannot be read, `startFailed` when the last start order sent for that app
+failed, `failedDeploymentAt` when the app's last deployment failed and left it
+without an instance. An `error` field appears when the last poll, or one of its
+orders, failed.
 
 **Read the logs.**
 
@@ -98,7 +100,8 @@ npm run coverage      # the same tests, with a coverage report
 | `Job failed: exit code 1` right after "Created fresh repository" | The job ran without the socket relay (old instance or image) |
 | Job stops silently during a heavy build, `exit code 1` or `137` | Out of memory on the runner. Larger flavor or `RUNNER_CONCURRENT=1` |
 | An idle runner is never stopped | A job for the pool stays pending, or the runner's metrics cannot be read, so it is treated as busy. Check `jobs` and `runningJobs` in the status URL |
-| Dispatcher log line ends with `unreachable=1` | A started runner has not answered on `/metrics` for `UNREACHABLE_SECONDS`: failed deployment, crash or overloaded instance. Check that app's logs |
+| Dispatcher log line ends with `unreachable=1` | A started runner has not answered on `/metrics` for `UNREACHABLE_SECONDS`: crash or overloaded instance. Check that app's logs |
+| Dispatcher log line ends with `failed=1` | A runner's last deployment failed and nothing runs on that app. The dispatcher deploys it again when a runner is needed; if it keeps failing, read the deployment logs of that app (`clever logs --alias <app> --deployment-id <id>`, ids in `clever activity`) |
 | Every started runner shows `runningJobs: null` and is never stopped | The dispatcher or the runner apps are not linked to the Network Group, or `RUNNER_NETWORK_GROUP_ID` is the id of another group |
 | Dispatcher does not start, log shows `configuration error` | A variable is missing or invalid; the message names it |
 | Cache never restored | `CACHE_S3_BUCKET` unset, or the app was not restarted after setting the Cellar variables |

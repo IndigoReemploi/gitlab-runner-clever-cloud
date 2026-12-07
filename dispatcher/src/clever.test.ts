@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { listRunnerApps, metricsUrl, runningJobs, start, stop, type CleverConfig } from './clever.ts';
+import { failedDeploymentDate, listRunnerApps, metricsUrl, runningJobs, start, stop, type CleverConfig } from './clever.ts';
 
 const cfg: CleverConfig = { apiUrl: 'https://api.example', token: 'secret', orgId: 'orga_x', networkGroupId: 'ng_5e6f7a8b-1111' };
 
@@ -96,6 +96,46 @@ test('a refused order throws with the status and the start of the answer', async
     assert.ok(err.message.length < 300);
     return true;
   });
+});
+
+/** Answers the deployments call with `deployments` and the instances call with `instances`. */
+const deploymentsThenInstances = (deployments: unknown[], instances: unknown[]) => (call: Call) =>
+  Response.json(call.url.includes('/deployments') ? deployments : instances);
+
+test('failed deployment: its date when the last deployment failed and no instance is left', async (t) => {
+  const calls = stubFetch(t, deploymentsThenInstances([{ date: 1796637775018, state: 'FAIL', action: 'DEPLOY' }], []));
+
+  assert.equal(await failedDeploymentDate(cfg, 'app_a'), 1796637775018);
+  assert.deepEqual(
+    calls.map((call) => `${call.method} ${call.url}`),
+    [
+      'GET https://api.example/v2/organisations/orga_x/applications/app_a/deployments?limit=1',
+      'GET https://api.example/v2/organisations/orga_x/applications/app_a/instances',
+    ],
+  );
+});
+
+test('failed deployment: not one while an instance is left, it may be running jobs', async (t) => {
+  stubFetch(t, deploymentsThenInstances([{ date: 1, state: 'FAIL', action: 'DEPLOY' }], [{ id: 'instance', state: 'UP' }]));
+  assert.equal(await failedDeploymentDate(cfg, 'app_a'), null);
+});
+
+test('failed deployment: not one when the last deployment is in progress, succeeded, is a stop, or does not exist', async (t) => {
+  let deployments: unknown[] = [];
+  const calls = stubFetch(t, () => Response.json(deployments));
+
+  for (const last of [
+    { date: 1, state: 'WIP', action: 'DEPLOY' },
+    { date: 1, state: 'OK', action: 'DEPLOY' },
+    { date: 1, state: 'FAIL', action: 'UNDEPLOY' },
+  ]) {
+    deployments = [last];
+    assert.equal(await failedDeploymentDate(cfg, 'app_a'), null, `${last.state} ${last.action}`);
+  }
+  deployments = [];
+  assert.equal(await failedDeploymentDate(cfg, 'app_a'), null, 'never deployed');
+  // The instances are only read after a failed deployment.
+  assert.ok(calls.every((call) => call.url.endsWith('/deployments?limit=1')));
 });
 
 test('job count: read from the metrics of the app, through the Network Group', async (t) => {
