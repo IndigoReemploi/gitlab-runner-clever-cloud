@@ -12,10 +12,13 @@ const app = (id: string, fields: Partial<RunnerApp>): RunnerApp => ({
   idleSince: null,
   unreachableSince: null,
   startFailed: false,
+  failedDeploymentAt: null,
   ...fields,
 });
 const stopped = (id: string) => app(id, { up: false });
 const failedStart = (id: string) => app(id, { up: false, startFailed: true });
+/** Started for Clever Cloud, without an instance: its deployment failed `agoMs` ago. */
+const failedDeployment = (id: string, agoMs: number) => app(id, { failedDeploymentAt: NOW - agoMs });
 /** Started, job count unknown for `forMs`. */
 const unreachable = (id: string, forMs: number) => app(id, { unreachableSince: NOW - forMs });
 const starting = (id: string) => unreachable(id, 10_000);
@@ -108,6 +111,31 @@ test('an app whose last start order failed is tried after the others', () => {
   ]);
   // Nothing else left to start: it is tried again.
   assert.deepEqual(decideWith({ pending: 1 }, [failedStart('a')]), [{ type: 'start', appId: 'a' }]);
+});
+
+test('a runner whose deployment failed is not capacity: another one is started at once', () => {
+  assert.deepEqual(decideWith({ pending: 1 }, [failedDeployment('a', 5_000), stopped('b')]), [{ type: 'start', appId: 'b' }]);
+});
+
+test('a failed deployment is tried again after the stopped apps, and not within a minute', () => {
+  assert.deepEqual(decideWith({ pending: 3 }, [failedDeployment('a', 60_000), stopped('b')]), [
+    { type: 'start', appId: 'b' },
+    { type: 'start', appId: 'a' },
+  ]);
+  assert.deepEqual(decideWith({ pending: 1 }, [failedDeployment('a', 59_000)]), []);
+  assert.deepEqual(decideWith({ pending: 1 }, [failedDeployment('a', 60_000)]), [{ type: 'start', appId: 'a' }]);
+});
+
+test('every deployment fails: the apps are tried again in turn', () => {
+  // 'a' has just failed again: the order goes to the next app whose failure is old enough.
+  const apps = [failedDeployment('a', 15_000), failedDeployment('b', 75_000), failedDeployment('c', 60_000)];
+  assert.deepEqual(decideWith({ pending: 1 }, apps), [{ type: 'start', appId: 'b' }]);
+});
+
+test('a runner whose deployment failed is left alone when no runner is needed', () => {
+  const apps = [failedDeployment('a', 3_600_000), idle('b', 400_000)];
+  assert.deepEqual(decideWith({ running: 0 }, apps), [{ type: 'stop', appId: 'b' }]);
+  assert.deepEqual(decideWith({ running: 0 }, [failedDeployment('a', 3_600_000)]), []);
 });
 
 test('keeps as many idle runners as the active jobs still need', () => {

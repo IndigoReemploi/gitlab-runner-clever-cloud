@@ -58,6 +58,8 @@ async function poll(): Promise<void> {
 
 async function observe(app: clever.RunnerAppInfo, now: number): Promise<ObservedRunner> {
   const runningJobs = app.up ? await clever.runningJobs(config.clever, app.id) : null;
+  // Only a started app that does not answer can be a failed deployment.
+  const failedDeploymentAt = app.up && runningJobs === null ? await failedDeploymentDate(app) : null;
   // Once the app is seen started, what happened to its last start order no
   // longer matters.
   if (app.up) failedStarts.delete(app.id);
@@ -68,9 +70,25 @@ async function observe(app: clever.RunnerAppInfo, now: number): Promise<Observed
     state: app.state,
     runningJobs,
     idleSince: trackSince(idleSinceByApp, app.id, app.up && runningJobs === 0, now),
-    unreachableSince: trackSince(unreachableSinceByApp, app.id, app.up && runningJobs === null, now),
+    // A failed deployment is a known state, handled on its own: it is not an
+    // instance that stopped answering.
+    unreachableSince: trackSince(unreachableSinceByApp, app.id, app.up && runningJobs === null && failedDeploymentAt === null, now),
     startFailed: failedStarts.has(app.id),
+    failedDeploymentAt,
   };
+}
+
+/**
+ * When the deployments cannot be read, the app is taken for a runner that is
+ * starting, as it was before this check existed: the poll goes on.
+ */
+async function failedDeploymentDate(app: clever.RunnerAppInfo): Promise<number | null> {
+  try {
+    return await clever.failedDeploymentDate(config.clever, app.id);
+  } catch (err) {
+    log(`error: deployments of ${app.name}: ${err}`);
+    return null;
+  }
 }
 
 /**
@@ -106,6 +124,10 @@ function logSummary(jobs: JobCounts, runners: ObservedRunner[], now: number): vo
   let summary = `jobs pending=${jobs.pending} running=${jobs.running}, runners up=${up.length}/${runners.length} busy=${busy}`;
   // Shown only when there is one: it is a runner that needs a human.
   if (unreachable > 0) summary += ` unreachable=${unreachable}`;
+  // Started for Clever Cloud, but their deployment failed: nothing runs. They
+  // are deployed again when a runner is needed.
+  const failed = up.filter((runner) => runner.failedDeploymentAt !== null).length;
+  if (failed > 0) summary += ` failed=${failed}`;
   if (config.verbose || summary !== lastSummary) log(summary);
   lastSummary = summary;
 }
